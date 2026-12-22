@@ -19,7 +19,14 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
 const TUS_CHUNK = 6 * 1024 * 1024; // Supabase resumable uploads use 6 MB chunks
 
 const sb = CONFIGURED
-  ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY)
+  ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+        storageKey: "ahmar-agent-hub-auth",
+      },
+    })
   : null;
 
 const state = {
@@ -36,6 +43,8 @@ const state = {
   liveChannel: null,
   presenceChannel: null,
   refreshTimer: null,
+  pollTimer: null,
+  polling: false,
   typingSentAt: 0,
   typingStopTimer: null,
 };
@@ -221,6 +230,23 @@ async function callAdminUsers(payload) {
   return data;
 }
 
+async function syncRealtimeAuth() {
+  if (!sb) return;
+  const { data } = await sb.auth.getSession();
+  const token = data.session && data.session.access_token;
+  if (token && sb.realtime && sb.realtime.setAuth) {
+    try { await sb.realtime.setAuth(token); } catch (_) {}
+  }
+}
+
+if (sb) {
+  sb.auth.onAuthStateChange(async (_event, session) => {
+    if (session && session.access_token && sb.realtime && sb.realtime.setAuth) {
+      try { await sb.realtime.setAuth(session.access_token); } catch (_) {}
+    }
+  });
+}
+
 async function initAuth() {
   if (!CONFIGURED) {
     els.setupNotice.classList.remove("hidden");
@@ -259,6 +285,7 @@ async function afterSignIn() {
     return;
   }
   state.me = profile;
+  await syncRealtimeAuth();
   await enterApp();
 }
 
@@ -334,6 +361,7 @@ async function enterApp() {
   await loadChannels();
   subscribeLive();
   subscribePresence();
+  startPolling();
 
   const main = state.channels.find((c) => c.type === "main");
   if (main) await selectChannel(main.id, false);
@@ -366,6 +394,59 @@ function scheduleRefresh() {
     await loadProfiles();
     await loadChannels();
   }, 350);
+}
+
+async function refreshActiveMessages() {
+  const channelId = state.activeChannelId;
+  if (!channelId || !state.me) return;
+  const c = state.channels.find((x) => x.id === channelId);
+  if (c && !c.is_member) return;
+  const { data, error } = await sb
+    .from("messages").select("*")
+    .eq("channel_id", channelId)
+    .order("created_at", { ascending: false })
+    .limit(300);
+  if (error || channelId !== state.activeChannelId) return;
+  const fresh = (data || []).reverse();
+  const same = fresh.length === state.messages.length &&
+    fresh.every((m, i) => state.messages[i] && state.messages[i].id === m.id);
+  if (same) return;
+  const stick = nearBottom();
+  const hadNewFromOthers = fresh.some((m) =>
+    m.sender_id !== state.me.id &&
+    !state.messages.some((x) => x.id === m.id));
+  state.messages = fresh;
+  renderMessages();
+  if (stick) scrollToBottom(true);
+  if (hadNewFromOthers) markRead(channelId);
+}
+
+function startPolling() {
+  if (state.pollTimer) return;
+  // Live fallback: even if the realtime socket is blocked or drops,
+  // new messages appear on their own within about two seconds.
+  state.pollTimer = setInterval(async () => {
+    if (document.hidden || state.polling || !state.me) return;
+    state.polling = true;
+    try {
+      await refreshActiveMessages();
+      await loadChannels();
+    } catch (_) {} finally {
+      state.polling = false;
+    }
+  }, 2000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.me) {
+      refreshActiveMessages();
+      loadChannels();
+    }
+  });
+  window.addEventListener("focus", () => {
+    if (state.me) {
+      refreshActiveMessages();
+      loadChannels();
+    }
+  });
 }
 
 function previewText(c) {
