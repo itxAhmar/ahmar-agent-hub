@@ -44,7 +44,7 @@ const $ = (id) => document.getElementById(id);
 const els = {};
 [
   "authScreen", "appScreen", "setupNotice", "authError", "loginForm",
-  "bootstrapForm", "changePasswordForm", "connDot", "connText", "meAvatar",
+  "bootstrapForm", "connDot", "connText", "meAvatar",
   "meName", "meLogin", "logoutBtn", "newChatBtn", "adminBtn", "chatList",
   "backBtn", "chatAvatar", "chatTitle", "chatSubtitle", "infoBtn",
   "messages", "msgCol", "typingBar", "joinBar", "joinBtn", "attachBar",
@@ -205,7 +205,6 @@ function promptModal(title, sub, label, opts) {
 function showAuthForm(which) {
   els.loginForm.classList.toggle("hidden", which !== "login");
   els.bootstrapForm.classList.toggle("hidden", which !== "bootstrap");
-  els.changePasswordForm.classList.toggle("hidden", which !== "change");
 }
 
 async function callAdminUsers(payload) {
@@ -260,13 +259,6 @@ async function afterSignIn() {
     return;
   }
   state.me = profile;
-  if (profile.must_change_password) {
-    els.authScreen.classList.remove("hidden");
-    els.appScreen.classList.add("hidden");
-    showAuthError(null);
-    showAuthForm("change");
-    return;
-  }
   await enterApp();
 }
 
@@ -316,33 +308,6 @@ els.bootstrapForm.addEventListener("submit", async (e) => {
     showAuthError("Admin account created. Please sign in.");
     return;
   }
-  await afterSignIn();
-});
-
-els.changePasswordForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  showAuthError(null);
-  const pw = $("newPassword").value;
-  if (pw !== $("newPassword2").value) {
-    showAuthError("The two passwords do not match.");
-    return;
-  }
-  const btn = $("changePwBtn"); setBusy(btn, true);
-  const { error } = await sb.auth.updateUser({ password: pw });
-  if (error) {
-    setBusy(btn, false, "Save password and continue");
-    showAuthError("Password could not be changed. Use at least 10 characters and try again.");
-    return;
-  }
-  const { error: rpcError } = await sb.rpc("mark_password_changed");
-  setBusy(btn, false, "Save password and continue");
-  if (rpcError) {
-    showAuthError("Password saved, but setup did not finish. Please sign in again.");
-    await sb.auth.signOut();
-    showAuthForm("login");
-    return;
-  }
-  toast("Password updated. Welcome to the team chat.");
   await afterSignIn();
 });
 
@@ -1121,9 +1086,9 @@ function generateTempPassword() {
 els.adminBtn.addEventListener("click", () => {
   openModal((card) => {
     modalHeader(card, "Login IDs",
-      "Only you can create accounts. Each agent gets a Login ID and a " +
-      "temporary password they must change at first sign-in. Share " +
-      "temporary passwords privately, never in the group chat.");
+      "Only you can create accounts. The Login ID and password you set " +
+      "stay fixed: agents cannot change them. Only you can reset a " +
+      "password. Share passwords privately, never in the group chat.");
 
     const formTitle = document.createElement("div");
     formTitle.className = "section-title"; formTitle.textContent = "Create agent Login ID";
@@ -1132,7 +1097,7 @@ els.adminBtn.addEventListener("click", () => {
     const fields = {};
     [["name", "Agent name", "text", "e.g. Jani"],
      ["loginId", "Login ID", "text", "e.g. jani"],
-     ["password", "Temporary password", "text", "At least 10 characters"]]
+     ["password", "Password (fixed, set by you)", "text", "At least 10 characters"]]
       .forEach(([key, label, type, placeholder]) => {
         const field = document.createElement("div"); field.className = "field";
         const lab = document.createElement("label"); lab.textContent = label;
@@ -1187,8 +1152,7 @@ els.adminBtn.addEventListener("click", () => {
         const s = document.createElement("span");
         s.textContent = "@" + p.login_id +
           (p.role === "admin" ? " · Admin" : " · Agent") +
-          (p.disabled ? " · Disabled" : "") +
-          (p.must_change_password && p.role !== "admin" ? " · Temporary password pending" : "");
+          (p.disabled ? " · Disabled" : "");
         who.append(b, s);
         row.append(av, who);
 
@@ -1196,9 +1160,9 @@ els.adminBtn.addEventListener("click", () => {
           const ops = document.createElement("div"); ops.className = "ops";
           ops.appendChild(makeBtn("Reset password", "ghost small", async () => {
             const pw = await promptModal("Reset password",
-              "Set a new temporary password for " + p.display_name +
-              " (@" + p.login_id + "). They must change it at next sign-in.",
-              "Temporary password",
+              "Set a new password for " + p.display_name +
+              " (@" + p.login_id + "). It stays fixed until you reset it again.",
+              "New password",
               { minLength: 10, confirmLabel: "Reset password",
                 hint: "Suggested: " + generateTempPassword() });
             if (!pw) return;
